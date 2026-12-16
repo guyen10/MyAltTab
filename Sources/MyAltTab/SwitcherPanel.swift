@@ -40,6 +40,8 @@ final class SwitcherController {
     /// Returns false when there are no windows to switch to.
     @discardableResult
     func start(reverse: Bool) -> Bool {
+        // The anti-flash delay counts from the key press, so time spent gathering windows is part of it.
+        let showDeadline = DispatchTime.now() + 0.06
         let includeMinimized = UserDefaults.standard.bool(forKey: Settings.includeMinimized)
         let windows = WindowManager.windows(includeMinimized: includeMinimized)
         model.windows = windows
@@ -72,7 +74,7 @@ final class SwitcherController {
         // Delay showing so a quick Option+Tab tap switches without flashing the panel.
         let work = DispatchWorkItem { [weak self] in self?.showPanel() }
         pendingShow = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: showDeadline, execute: work)
         return true
     }
 

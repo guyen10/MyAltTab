@@ -30,42 +30,70 @@ enum WindowManager {
         }
 
         let ownPID = ProcessInfo.processInfo.processIdentifier
-        var ranked: [(window: WindowInfo, rank: Int)] = []
+        let apps = NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular && $0.processIdentifier != ownPID }
 
-        for app in NSWorkspace.shared.runningApplications
-        where app.activationPolicy == .regular && app.processIdentifier != ownPID {
-            let axApp = AXUIElementCreateApplication(app.processIdentifier)
-            AXUIElementSetMessagingTimeout(axApp, 0.25) // don't hang on unresponsive apps
-            guard let axWindows: [AXUIElement] = attribute(axApp, kAXWindowsAttribute) else { continue }
-
-            for element in axWindows {
-                AXUIElementSetMessagingTimeout(element, 0.25) // elements don't inherit the app's timeout
-                guard (attribute(element, kAXSubroleAttribute) as String?) == kAXStandardWindowSubrole else { continue }
-                let minimized = (attribute(element, kAXMinimizedAttribute) as Bool?) ?? false
-
-                var windowID: CGWindowID = 0
-                _ = _AXUIElementGetWindow(element, &windowID)
-
-                let rank: Int
-                if minimized || app.isHidden {
-                    guard includeMinimized else { continue }
-                    rank = Int.max
-                } else if let z = zOrder[windowID] {
-                    rank = z
-                } else {
-                    continue // on another Space
-                }
-
-                let title = (attribute(element, kAXTitleAttribute) as String?) ?? ""
-                ranked.append((WindowInfo(windowID: windowID, element: element, app: app,
-                                          title: title.isEmpty ? (app.localizedName ?? "") : title,
-                                          isMinimized: minimized), rank))
+        // Each AX call is a blocking round-trip to the target app, so query all apps at once:
+        // the total wait is then the slowest app's, not the sum of all of them.
+        var perApp = [[(window: WindowInfo, rank: Int)]](repeating: [], count: apps.count)
+        let lock = NSLock()
+        let group = DispatchGroup()
+        for (index, app) in apps.enumerated() {
+            enumerationQueue.async(group: group) {
+                let result = windows(of: app, includeMinimized: includeMinimized, zOrder: zOrder)
+                lock.lock()
+                perApp[index] = result
+                lock.unlock()
             }
         }
+        group.wait()
 
-        return ranked.enumerated()
+        return perApp.joined().enumerated()
             .sorted { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }
             .map { $0.element.window }
+    }
+
+    /// A custom concurrent queue gets a thread per blocked task, unlike the width-limited global queues.
+    private static let enumerationQueue = DispatchQueue(label: "MyAltTab.WindowEnumeration",
+                                                        qos: .userInteractive, attributes: .concurrent)
+
+    private static func windows(of app: NSRunningApplication, includeMinimized: Bool,
+                                zOrder: [CGWindowID: Int]) -> [(window: WindowInfo, rank: Int)] {
+        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(axApp, 0.25) // don't hang on unresponsive apps
+        guard let axWindows: [AXUIElement] = attribute(axApp, kAXWindowsAttribute) else { return [] }
+        let isHidden = app.isHidden
+        var result: [(window: WindowInfo, rank: Int)] = []
+
+        for element in axWindows {
+            AXUIElementSetMessagingTimeout(element, 0.25) // elements don't inherit the app's timeout
+            // One round-trip for all three attributes instead of three.
+            let names = [kAXSubroleAttribute, kAXMinimizedAttribute, kAXTitleAttribute] as CFArray
+            var values: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(element, names, [], &values) == .success,
+                  let values = values as? [Any], values.count == 3,
+                  (values[0] as? String) == kAXStandardWindowSubrole else { continue }
+            let minimized = (values[1] as? Bool) ?? false
+
+            var windowID: CGWindowID = 0
+            _ = _AXUIElementGetWindow(element, &windowID)
+
+            let rank: Int
+            if minimized || isHidden {
+                guard includeMinimized else { continue }
+                rank = Int.max
+            } else if let z = zOrder[windowID] {
+                rank = z
+            } else {
+                continue // on another Space
+            }
+
+            let title = (values[2] as? String) ?? ""
+            result.append((WindowInfo(windowID: windowID, element: element, app: app,
+                                      title: title.isEmpty ? (app.localizedName ?? "") : title,
+                                      isMinimized: minimized), rank))
+        }
+        return result
     }
 
     static func focus(_ window: WindowInfo) {

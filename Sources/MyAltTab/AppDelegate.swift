@@ -9,6 +9,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private let switcher = SwitcherController()
     private var monitor: HotkeyMonitor!
     private var permissionTimer: Timer?
+    /// Keeps App Nap from throttling this windowless background app, which would delay the switcher
+    /// by however long it takes macOS to wake it. Idle cost is nil: the app does nothing until a key press.
+    private let noNapActivity = ProcessInfo.processInfo.beginActivity(
+        options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+        reason: "Window switcher must respond instantly to Option+Tab")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: [Settings.includeMinimized: true, Settings.showPreviews: true,

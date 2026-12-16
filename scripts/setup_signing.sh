@@ -72,5 +72,6 @@ if ! password="$(stored_password)"; then
     exit 1
 fi
 add_to_search_list
-security set-keychain-settings -l -t 300 "$KEYCHAIN" # also tightens keychains created by older versions
+# Unlock first: changing settings on a locked keychain makes macOS prompt for its (random) password.
 security unlock-keychain -p "$password" "$KEYCHAIN"
+security set-keychain-settings -l -t 300 "$KEYCHAIN" # also tightens keychains created by older versions
